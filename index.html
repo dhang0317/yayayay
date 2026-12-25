@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>MyHand Font Studio</title>
+  <meta name="description" content="手寫字體製作工作台：去背切字、多變體重心對齊、SDF 中位數平均化與字體打包腳本匯出。" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <div>
+          <h1>MyHand Font Studio</h1>
+          <p class="brand-sub">純前端去背切字 · 重心對齊 · SDF 中位數平均化</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="statusPill" role="status" aria-live="polite">就緒</div>
+        <button class="btn btn-secondary" id="btnExportGlyph" type="button" title="匯出目前字元的平均字形 PNG">
+          匯出字形 PNG
+        </button>
+        <button class="btn btn-accent" id="btnExportAllJson" type="button" title="匯出全部平均字形資料供腳本打包">
+          匯出全部字形
+        </button>
+        <button class="btn btn-primary" id="btnDownloadPy" type="button" title="下載 build_myhand_average.py">
+          下載 Python 腳本
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Zero-Scroll Workspace -->
+    <main class="workspace">
+      <!-- Column 1: Import & Segmentation -->
+      <section class="card col-import" aria-label="圖片匯入與去背切字">
+        <div class="card-head">
+          <h2>1. 匯入與切字</h2>
+          <span class="badge" id="detectedCount">0 個字元</span>
+        </div>
+
+        <div class="import-controls">
+          <label class="btn btn-secondary btn-compact file-label">
+            上傳圖片
+            <input type="file" id="fileInput" accept="image/*" multiple hidden />
+          </label>
+          <button class="btn btn-secondary btn-compact" id="btnClipboardRead" type="button">
+            讀取剪貼簿
+          </button>
+          <button class="btn btn-ghost btn-compact" id="btnLoadDemo" type="button">
+            載入範例稿
+          </button>
+        </div>
+
+        <div class="paste-zone" id="pasteZone" tabindex="0" role="button" aria-label="長按或按 Ctrl+V 貼上圖片">
+          <span class="paste-title">長按此區貼上照片</span>
+          <span class="paste-hint">支援 iPad Safari 相簿複製貼上、桌面 Ctrl+V 或拖曳圖片</span>
+        </div>
+
+        <div class="sliders">
+          <div class="slider-row">
+            <label for="thresholdSlider">
+              <span>去背門檻</span>
+              <strong id="thresholdVal">165</strong>
+            </label>
+            <input type="range" id="thresholdSlider" min="40" max="245" value="165" />
+          </div>
+          <div class="slider-row">
+            <label for="noiseSlider">
+              <span>雜訊濾除</span>
+              <strong id="noiseVal">28 px</strong>
+            </label>
+            <input type="range" id="noiseSlider" min="1" max="250" value="28" />
+          </div>
+        </div>
+
+        <div class="canvas-stage">
+          <canvas id="sourceCanvas" width="640" height="400"></canvas>
+          <div class="canvas-empty" id="sourceEmpty">
+            <span>尚未匯入圖片</span>
+          </div>
+        </div>
+
+        <div class="chip-strip-head">
+          <span>偵測結果（點選加入目前字元變體）</span>
+          <button class="link-btn" id="btnAddAllDetected" type="button">全部加入</button>
+        </div>
+        <div class="chip-strip" id="detectedStrip">
+          <span class="muted-note">匯入並切字後，字元縮圖會顯示於此。</span>
+        </div>
+      </section>
+
+      <!-- Column 2: Multi-Variant Alignment & SDF Averaging -->
+      <section class="card col-sdf" aria-label="多變體對齊與 SDF 平均化">
+        <div class="card-head">
+          <h2>2. SDF 平均化</h2>
+          <div class="mode-toggle" role="group" aria-label="SDF 合併方式">
+            <button class="seg-btn active" id="modeMedian" type="button" data-mode="median">中位數</button>
+            <button class="seg-btn" id="modeMean" type="button" data-mode="mean">平均值</button>
+          </div>
+        </div>
+
+        <div class="char-selector">
+          <div class="preset-tabs" role="tablist" aria-label="字元集分類">
+            <button class="tab-btn active" type="button" data-group="upper">A–Z</button>
+            <button class="tab-btn" type="button" data-group="digits">0–9</button>
+            <button class="tab-btn" type="button" data-group="french">法文變音</button>
+            <button class="tab-btn" type="button" data-group="math">數學符號</button>
+          </div>
+          <div class="char-grid" id="charGrid"></div>
+        </div>
+
+        <div class="sdf-preview-row">
+          <div class="sdf-box">
+            <div class="box-label">
+              <span>目前目標：<strong id="activeCharLabel">A</strong></span>
+              <span id="variantCountLabel">0 個變體</span>
+            </div>
+            <canvas id="avgCanvas" width="220" height="220"></canvas>
+          </div>
+          <div class="sdf-box">
+            <div class="box-label">
+              <span>SDF 距離場視覺化</span>
+              <span>d = 0 等值線</span>
+            </div>
+            <canvas id="sdfFieldCanvas" width="220" height="220"></canvas>
+          </div>
+        </div>
+
+        <div class="variant-section">
+          <div class="chip-strip-head">
+            <span>已收集變體（重心自動對齊）</span>
+            <button class="link-btn" id="btnClearVariants" type="button">清空此字</button>
+          </div>
+          <div class="chip-strip variant-strip" id="variantStrip">
+            <span class="muted-note">點選左側偵測到的字元，收集多個版本以計算平均字形。</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Column 3: Live Preview & Export -->
+      <section class="card col-preview" aria-label="即時預覽與匯出">
+        <div class="card-head">
+          <h2>3. 即時預覽</h2>
+          <span class="badge badge-olive" id="mappedCount">已建立 0 字</span>
+        </div>
+
+        <div class="preview-controls">
+          <input
+            type="text"
+            id="previewInput"
+            class="text-input"
+            value="ABC 123 éèêàâç θ°+=×≤≥∵∴∠√"
+            aria-label="輸入預覽文字"
+            placeholder="輸入文字測試手寫字形..."
+          />
+          <div class="quick-inserts">
+            <button class="pill-btn" type="button" data-insert="ABCDEFGHIJKLM NOPQRSTUVWXYZ">英文</button>
+            <button class="pill-btn" type="button" data-insert="0123456789">數字</button>
+            <button class="pill-btn" type="button" data-insert="é è ê à â ç ô ù û î ï ë">法文</button>
+            <button class="pill-btn" type="button" data-insert="θ ° + = × < > ≤ ≥ ∵ ∴ ∠ √">數學</button>
+          </div>
+        </div>
+
+        <div class="preview-stage">
+          <canvas id="previewCanvas" width="600" height="260"></canvas>
+        </div>
+
+        <div class="preview-size-row">
+          <label for="previewSizeSlider">
+            <span>字級大小</span>
+            <strong id="previewSizeVal">46 px</strong>
+          </label>
+          <input type="range" id="previewSizeSlider" min="24" max="88" value="46" />
+        </div>
+
+        <div class="export-summary">
+          <div class="summary-item">
+            <span class="summary-label">輸出解析度</span>
+            <span class="summary-value">512 × 512 PNG</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label">對齊演算法</span>
+            <span class="summary-value">Centroid + 2D EDT</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label">打包腳本</span>
+            <span class="summary-value">build_myhand_average.py</span>
+          </div>
+        </div>
+
+        <div class="deploy-note">
+          <strong>GitHub Pages 部署提示</strong>
+          <p>純靜態檔案架構，直接推送至 <code>dhang0317</code> 的儲存庫後，在 Settings → Pages 選擇 <code>main</code> / <code>root</code> 即可啟用。</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./sdf.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
