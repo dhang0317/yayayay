@@ -73,21 +73,119 @@
   /* =========================================================
    * 1. Image Import (Upload / Clipboard API / Paste / Drag)
    * ========================================================= */
-  function loadImageFromBlob(blob) {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      state.sourceImage = img;
-      el.sourceEmpty.classList.add("hidden");
-      processSourceImage();
-      setStatus("已載入圖片並完成切字");
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      setStatus("無法讀取圖片格式");
-    };
-    img.src = url;
+  let heic2anyPromise = null;
+  function loadHeic2Any() {
+    if (window.heic2any) return Promise.resolve(window.heic2any);
+    if (heic2anyPromise) return heic2anyPromise;
+    heic2anyPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js";
+      s.onload = () => (window.heic2any ? resolve(window.heic2any) : reject(new Error("heic2any unavailable")));
+      s.onerror = () => reject(new Error("Failed to load heic2any"));
+      document.head.appendChild(s);
+    });
+    return heic2anyPromise;
+  }
+
+  function applyLoadedImage(img, label) {
+    state.sourceImage = img;
+    el.sourceEmpty.classList.add("hidden");
+    processSourceImage();
+    setStatus(label || "已載入圖片並完成切字");
+  }
+
+  function loadViaDataURL(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("dataurl decode failed"));
+        img.src = reader.result;
+      };
+      reader.onerror = () => reject(new Error("FileReader failed"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function loadViaObjectURL(blob) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("objecturl decode failed"));
+      };
+      img.src = url;
+    });
+  }
+
+  async function loadImageFromBlob(blob) {
+    if (!blob) return;
+    const type = (blob.type || "").toLowerCase();
+    const name = (blob.name || "").toLowerCase();
+    const isHeic =
+      type.includes("heic") ||
+      type.includes("heif") ||
+      name.endsWith(".heic") ||
+      name.endsWith(".heif");
+
+    setStatus("正在讀取圖片...");
+
+    // 1. Try native ImageBitmap (handles EXIF orientation well on iOS/desktop)
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bmp = await createImageBitmap(blob);
+        applyLoadedImage(bmp, "已載入圖片並完成切字");
+        return;
+      } catch (_) {
+        // continue to fallbacks
+      }
+    }
+
+    // 2. Try FileReader Data URL (more reliable than blob URL on iPad Safari paste)
+    try {
+      const img = await loadViaDataURL(blob);
+      applyLoadedImage(img, "已載入圖片並完成切字");
+      return;
+    } catch (_) {
+      // continue to fallbacks
+    }
+
+    // 3. Try Object URL
+    try {
+      const img = await loadViaObjectURL(blob);
+      applyLoadedImage(img, "已載入圖片並完成切字");
+      return;
+    } catch (_) {
+      // continue to HEIC fallback
+    }
+
+    // 4. HEIC / HEIF conversion fallback (iPhone / iPad photos)
+    if (isHeic || type === "" || type === "application/octet-stream") {
+      try {
+        setStatus("偵測到 HEIC/HEIF，正在轉換為 JPG...");
+        const heic2any = await loadHeic2Any();
+        const converted = await heic2any({
+          blob,
+          toType: "image/jpeg",
+          quality: 0.92,
+        });
+        const jpgBlob = Array.isArray(converted) ? converted[0] : converted;
+        const img = await loadViaDataURL(jpgBlob);
+        applyLoadedImage(img, "已轉換 HEIC 並完成切字");
+        return;
+      } catch (err) {
+        console.warn("HEIC conversion failed:", err);
+      }
+    }
+
+    const label = type || (name ? name.split(".").pop() : "未知");
+    setStatus(`無法讀取圖片格式（${label}），請截圖或轉為 JPG/PNG`);
   }
 
   el.fileInput.addEventListener("change", (e) => {
